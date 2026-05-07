@@ -9,9 +9,10 @@ from ninja import Query
 from ninja import File, UploadedFile
 from ninja.pagination import paginate, LimitOffsetPagination, PageNumberPagination
 from ninja.pagination import CursorPagination
-from ninja import Router
-from ninja import Form
-from library.api import GlobalAuth
+from ninja import Form, Router
+from pydantic import ConfigDict
+from library.api import GlobalAuth, required_admin, required_staff
+from django.contrib.auth.models import User
 from django.contrib.auth import authenticate, login, logout
 from rest_framework.authtoken.models import Token
 from ninja.errors import HttpError
@@ -80,35 +81,25 @@ class BookFilterSchema(FilterSchema):
     max_pages: Annotated[Optional[int], FilterLookup("number_of_pages__lte")] = None
 
 
-class User(Schema):
+class UserSchema(Schema):
     username: str
     password: str
 
-def required_admin(func):
-    @wraps(func)
-    def wrapper(request, *args, **kwargs):
-        if not request.user.is_superuser:
-            raise HttpError(403, "not admin")
-        result = func(request, *args, **kwargs)
-        return result
-    return wrapper
 
-def required_staff(func):
-    @wraps(func)
-    def wrapper(request, *args, **kwargs):
-        if not request.user.is_staff:
-            raise HttpError(403, "not staff")
-        result = func(request, *args, **kwargs)
-        return result
-    return wrapper
-
-@router.post("/login")
-def login_user(request, payload: User):
+@router.post("/login", auth=None)
+def login_user(request, payload: UserSchema):
     user = authenticate(username=payload.username, password=payload.password)
     if not user:
         return {"error": "Неверный логин или пароль"}
     token, created = Token.objects.get_or_create(user=user)
     return {"token": token.key}
+
+@router.post("/register", auth=None)
+def register_user(request, payload: UserSchema):
+    if User.objects.filter(username=payload.username).exists():
+        return {"error": "Пользователь с таким именем уже существует"}
+    user = User.objects.create_user(username=payload.username, password=payload.password)
+    return {"id": user.id, "username": user.username, "success": True}
 
 @router.post("/authors")
 @required_staff
@@ -144,7 +135,7 @@ def delete_author(request, author_id: int):
 
 @router.post("/books")
 @required_staff
-def create_book(request, payload: BookIn, image: File[UploadedFile] = None):
+def create_book(request, payload: BookIn = Form(...), image: File[UploadedFile] = None):
     data = payload.dict()
     author_id = data.pop("author_id")
     book = Book.objects.create(author_id=author_id, **data)
@@ -180,6 +171,7 @@ def list_books2(request, filters: BookFilterSchema = Query(...)):
     return books
 
 @router.put("/books/{book_id}")
+@required_staff
 def update_book(request, book_id: int, payload: BookIn):
     book = get_object_or_404(Book, id=book_id)
     for attr, value in payload.dict().items():
@@ -188,6 +180,7 @@ def update_book(request, book_id: int, payload: BookIn):
     return {"success": True}
 
 @router.delete("/books/{book_id}")
+@required_admin
 def delete_book(request, book_id: int):
     book = get_object_or_404(Book, id=book_id)
     book.delete()
